@@ -6,6 +6,13 @@ from bot import build
 
 def digest(s):return hashlib.sha256(s.encode()).hexdigest()
 
+async def answer(response,step):
+    if response.status>=400:
+        # Ответ Discord об ошибке не содержит секрет, код входа или токен
+        print(f"OAuth {step}: HTTP {response.status} {(await response.text())[:300]}",flush=True)
+        raise ValueError(step)
+    return await response.json()
+
 def application(db,origin,secret,client_id):
     redirect=origin.rstrip("/")+"/discord/callback"
     states,codes,hits={},{},{}
@@ -57,18 +64,19 @@ def application(db,origin,secret,client_id):
             raise web.HTTPForbidden()
         if 'code' not in r.query:raise web.HTTPBadRequest()
         try:
-            async with ClientSession(timeout=ClientTimeout(total=12),raise_for_status=True) as http:
+            async with ClientSession(timeout=ClientTimeout(total=12),headers={"User-Agent":f"DiscordBot ({origin}, 1.0)"}) as http:
                 async with http.post("https://discord.com/api/v10/oauth2/token",allow_redirects=False,data=dict(
                     client_id=client_id,client_secret=secret,redirect_uri=redirect,grant_type="authorization_code",
                     code=r.query["code"])) as response:
-                    token=(await response.json())["access_token"]
+                    token=(await answer(response,"token"))["access_token"]
                 async with http.get("https://discord.com/api/v10/users/@me",allow_redirects=False,
                     headers={"Authorization":"Bearer "+token}) as response:
-                    user=await response.json()
+                    user=await answer(response,"user")
             pin=secrets.token_hex(8).upper()
             codes[digest(pin)]=(time.time()+120,user["id"],user["username"])
             return web.Response(text=f"emo.vision\n\n{pin}\n\nВведите код в загрузчике за 2 минуты. Никому его не передавайте.")
-        except (ClientError,TimeoutError,KeyError,ValueError):
+        except (ClientError,TimeoutError,KeyError,ValueError) as e:
+            print("OAuth failed:",type(e).__name__,flush=True)
             raise web.HTTPBadGateway()
     @routes.post("/v2/{method:login|account|logout}")
     async def api(r):
